@@ -1,0 +1,752 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Hand Gesture Hub - जेस्चर कंट्रोल ऐप</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Google Fonts (Inter & Noto Sans Devanagari) -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=Noto+Sans+Devanagari:wght@400;600;700&display=swap" rel="stylesheet">
+    <!-- MediaPipe Hands & Camera Utils -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <style>
+        body {
+            font-family: 'Noto Sans Devanagari', 'Inter', sans-serif;
+            background-color: #0f172a;
+            color: #f8fafc;
+            overflow: hidden;
+            user-select: none;
+        }
+        /* Virtual Hand Cursor */
+        #gesture-cursor {
+            position: fixed;
+            width: 14px;
+            height: 14px;
+            border-radius: 50%;
+            border: 2px solid #38bdf8;
+            background-color: rgba(56, 189, 248, 0.45);
+            pointer-events: none;
+            z-index: 9999;
+            transform: translate(-50%, -50%);
+            transition: width 0.12s, height 0.12s, background-color 0.12s, border-color 0.12s;
+            box-shadow: 0 0 10px rgba(56, 189, 248, 0.8);
+        }
+        #gesture-cursor.pinching {
+            width: 10px;
+            height: 10px;
+            background-color: #f43f5e;
+            border-color: #fff;
+            box-shadow: 0 0 14px rgba(244, 63, 94, 1);
+        }
+        /* Attractive On/Off Toggle Switch */
+        .switch-wrapper {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            background: rgba(30, 41, 59, 0.85);
+            border: 1px solid rgba(71, 85, 105, 0.8);
+            padding: 5px 10px 5px 12px;
+            border-radius: 9999px;
+            cursor: pointer;
+            transition: border-color 0.2s, box-shadow 0.2s;
+        }
+        .switch-wrapper:hover {
+            border-color: #38bdf8;
+            box-shadow: 0 0 12px rgba(56, 189, 248, 0.25);
+        }
+        .toggle-track {
+            width: 44px;
+            height: 24px;
+            background-color: #475569;
+            border-radius: 9999px;
+            position: relative;
+            transition: background-color 0.25s ease;
+        }
+        .toggle-track.on {
+            background: linear-gradient(90deg, #0ea5e9, #6366f1);
+            box-shadow: 0 0 10px rgba(14, 165, 233, 0.6);
+        }
+        .toggle-thumb {
+            width: 18px;
+            height: 18px;
+            background-color: #ffffff;
+            border-radius: 50%;
+            position: absolute;
+            top: 3px;
+            left: 3px;
+            transition: transform 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+            box-shadow: 0 2px 4px rgba(0,0,0,0.3);
+        }
+        .toggle-track.on .toggle-thumb {
+            transform: translateX(20px);
+        }
+        /* Custom Scrollbar */
+        ::-webkit-scrollbar {
+            width: 6px;
+        }
+        ::-webkit-scrollbar-track {
+            background: #1e293b;
+        }
+        ::-webkit-scrollbar-thumb {
+            background: #475569;
+            border-radius: 10px;
+        }
+        .app-card {
+            transition: transform 0.2s, box-shadow 0.2s;
+        }
+        .app-card.hovered {
+            transform: scale(1.05);
+            border-color: #38bdf8;
+            box-shadow: 0 0 20px rgba(56, 189, 248, 0.4);
+        }
+        /* Hover progress bar for dwell-to-open */
+        .dwell-bar {
+            height: 4px;
+            width: 0%;
+            background: linear-gradient(90deg, #38bdf8, #818cf8);
+            border-radius: 99px;
+            transition: width 0.08s linear;
+            margin-top: 12px;
+        }
+    </style>
+</head>
+<body class="h-screen w-screen flex flex-col">
+
+    <!-- Virtual Cursor Element -->
+    <div id="gesture-cursor" class="hidden"></div>
+
+    <!-- Header / Status Bar -->
+    <header class="bg-slate-900/90 border-b border-slate-700 px-4 py-3 flex items-center justify-between z-40">
+        <div class="flex items-center gap-3">
+            <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-sky-500 to-indigo-600 flex items-center justify-center text-xl shadow-lg">
+                ✋
+            </div>
+            <div>
+                <h1 class="font-bold text-base sm:text-lg leading-tight text-white">जेस्चर कंट्रोल हब</h1>
+                <p id="status-text" class="text-[11px] text-slate-400">कैमरा बंद है</p>
+            </div>
+        </div>
+        <div class="flex items-center gap-2 sm:gap-3">
+            <div id="gesture-badge" class="hidden sm:flex items-center gap-1.5 bg-slate-800 px-3 py-1.5 rounded-full border border-slate-700 text-xs font-semibold text-amber-400">
+                <span>मोड:</span> <span id="current-gesture">प्रतीक्षा में...</span>
+            </div>
+            <!-- Attractive On/Off Toggle Switch -->
+            <button id="toggle-cam-btn" class="switch-wrapper active:scale-95" aria-label="कैमरा ऑन/ऑफ स्विच">
+                <span id="toggle-label" class="text-xs font-bold text-slate-300">OFF</span>
+                <div id="toggle-track" class="toggle-track">
+                    <div class="toggle-thumb"></div>
+                </div>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Container -->
+    <main class="flex-1 relative overflow-hidden flex flex-col">
+
+        <!-- HOME VIEW (App Launcher) -->
+        <section id="view-home" class="w-full h-full flex flex-col items-center justify-center p-4 sm:p-8 overflow-y-auto">
+            <div class="text-center mb-8">
+                <h2 class="text-2xl sm:text-3xl font-bold mb-2 bg-gradient-to-r from-sky-400 to-indigo-400 bg-clip-text text-transparent">
+                    अपने हाथ से ऐप चुनें
+                </h2>
+                <p class="text-slate-400 text-sm sm:text-base max-w-md mx-auto">
+                    उंगली (Cursor) को किसी भी कार्ड पर ले जाएं और <b>पिंच (अंगूठा + तर्जनी जोड़ें)</b> करके अंदर जाएं।
+                </p>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 sm:gap-6 w-full max-w-4xl">
+                <!-- Game App Card -->
+                <div data-target="view-game" class="app-card cursor-pointer bg-slate-800/80 border-2 border-slate-700 rounded-2xl p-6 flex flex-col items-center text-center shadow-xl">
+                    <div class="w-16 h-16 rounded-2xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center text-3xl mb-4">
+                        🎮
+                    </div>
+                    <h3 class="text-lg font-bold text-white mb-1">जेस्चर गेम</h3>
+                    <p class="text-xs text-slate-400 mb-3">अपने हाथ को ऊपर-नीचे करके स्पेसशिप उड़ाएं और बाधाओं से बचें।</p>
+                    <button class="mt-auto bg-emerald-600/30 border border-emerald-500/50 text-emerald-300 px-4 py-1.5 rounded-full text-xs font-semibold">ओपन करें (खोलें)</button>
+                    <div class="dwell-bar w-full"></div>
+                </div>
+
+                <!-- Scroll Feed App Card -->
+                <div data-target="view-scroll" class="app-card cursor-pointer bg-slate-800/80 border-2 border-slate-700 rounded-2xl p-6 flex flex-col items-center text-center shadow-xl">
+                    <div class="w-16 h-16 rounded-2xl bg-amber-500/20 text-amber-400 flex items-center justify-center text-3xl mb-4">
+                        📜
+                    </div>
+                    <h3 class="text-lg font-bold text-white mb-1">हैंड स्क्रॉल फीड</h3>
+                    <p class="text-xs text-slate-400 mb-3">हाथ को ऊपर या नीचे ले जाकर बिना छुए पेज को स्क्रॉल करें।</p>
+                    <button class="mt-auto bg-amber-600/30 border border-amber-500/50 text-amber-300 px-4 py-1.5 rounded-full text-xs font-semibold">ओपन करें (खोलें)</button>
+                    <div class="dwell-bar w-full"></div>
+                </div>
+
+                <!-- Zoom Gallery App Card -->
+                <div data-target="view-zoom" class="app-card cursor-pointer bg-slate-800/80 border-2 border-slate-700 rounded-2xl p-6 flex flex-col items-center text-center shadow-xl">
+                    <div class="w-16 h-16 rounded-2xl bg-rose-500/20 text-rose-400 flex items-center justify-center text-3xl mb-4">
+                        🔍
+                    </div>
+                    <h3 class="text-lg font-bold text-white mb-1">ज़ूम इन / आउट</h3>
+                    <p class="text-xs text-slate-400 mb-3">अंगूठे और उंगली की दूरी से फोटो को बड़ा (Zoom In) और छोटा करें।</p>
+                    <button class="mt-auto bg-rose-600/30 border border-rose-500/50 text-rose-300 px-4 py-1.5 rounded-full text-xs font-semibold">ओपन करें (खोलें)</button>
+                    <div class="dwell-bar w-full"></div>
+                </div>
+            </div>
+
+            <!-- Quick Gesture Guide -->
+            <div class="mt-8 grid grid-cols-2 sm:grid-cols-4 gap-3 w-full max-w-4xl text-xs text-slate-300">
+                <div class="bg-slate-800/50 border border-slate-700/60 p-3 rounded-xl text-center">
+                    <div class="text-lg mb-1">☝️</div>
+                    <b>पॉइंटर</b><br>तर्जनी उंगली से कर्सर हिलाएं
+                </div>
+                <div class="bg-slate-800/50 border border-slate-700/60 p-3 rounded-xl text-center">
+                    <div class="text-lg mb-1">🤏 / ✌️</div>
+                    <b>ओपन / क्लिक</b><br>पिंच करें या दो उंगली (✌️) दिखाएं
+                </div>
+                <div class="bg-slate-800/50 border border-slate-700/60 p-3 rounded-xl text-center">
+                    <div class="text-lg mb-1">✊</div>
+                    <b>बाहर जाएं (Back)</b><br>मुट्ठी बंद करें
+                </div>
+                <div class="bg-slate-800/50 border border-slate-700/60 p-3 rounded-xl text-center">
+                    <div class="text-lg mb-1">↕️</div>
+                    <b>स्क्रॉल / गेम</b><br>हाथ को ऊपर-नीचे करें
+                </div>
+            </div>
+        </section>
+
+        <!-- APP 1: GESTURE GAME -->
+        <section id="view-game" class="hidden w-full h-full flex flex-col p-4 relative">
+            <div class="flex items-center justify-between mb-3">
+                <button data-target="view-home" class="back-btn bg-slate-800 hover:bg-slate-700 border border-slate-600 px-4 py-2 rounded-xl text-sm font-semibold flex items-center gap-2">
+                    ← वापस होम पर जाएं
+                </button>
+                <div class="flex items-center gap-4">
+                    <div class="bg-slate-800 px-4 py-1.5 rounded-xl border border-slate-700 text-sm">
+                        स्कोर: <span id="game-score" class="font-bold text-emerald-400">0</span>
+                    </div>
+                    <button id="restart-game-btn" class="bg-emerald-600 hover:bg-emerald-500 px-4 py-1.5 rounded-xl text-sm font-semibold">
+                        फिर से खेलें
+                    </button>
+                </div>
+            </div>
+            <div class="flex-1 w-full bg-slate-900 rounded-2xl border-2 border-slate-700 overflow-hidden relative">
+                <canvas id="game-canvas" class="w-full h-full block"></canvas>
+                <div id="game-overlay" class="hidden absolute inset-0 bg-slate-900/80 flex flex-col items-center justify-center text-center p-4">
+                    <h3 class="text-3xl font-bold text-rose-400 mb-2">गेम ओवर!</h3>
+                    <p class="text-slate-300 mb-4">आपका स्कोर: <span id="final-score" class="font-bold text-white">0</span></p>
+                    <button id="overlay-restart-btn" class="bg-emerald-600 hover:bg-emerald-500 px-6 py-2.5 rounded-xl font-bold shadow-lg">
+                        दोबारा शुरू करें
+                    </button>
+                </div>
+            </div>
+            <p class="text-center text-xs text-slate-400 mt-2">
+                निर्देश: अपना हाथ कैमरे के सामने <b>ऊपर और नीचे</b> करें (या स्क्रीन पर माउस/टच हिलाएं) ताकि रॉकेट बच सके। बाहर जाने के लिए मुट्ठी (✊) बंद करें।
+            </p>
+        </section>
+
+        <!-- APP 2: SCROLL FEED -->
+        <section id="view-scroll" class="hidden w-full h-full flex flex-col p-4">
+            <div class="flex items-center justify-between mb-3">
+                <button data-target="view-home" class="back-btn bg-slate-800 hover:bg-slate-700 border border-slate-600 px-4 py-2 rounded-xl text-sm font-semibold flex items-center gap-2">
+                    ← वापस होम पर जाएं
+                </button>
+                <div class="text-xs sm:text-sm text-amber-400 font-semibold">
+                    हाथ को ऊपर/नीचे रखकर स्क्रॉल करें ↕️
+                </div>
+            </div>
+            <div id="scroll-container" class="flex-1 overflow-y-auto space-y-4 pr-2 pb-12 max-w-2xl w-full mx-auto">
+                <!-- Scrollable Cards will be injected by JS -->
+            </div>
+        </section>
+
+        <!-- APP 3: ZOOM IN / OUT GALLERY -->
+        <section id="view-zoom" class="hidden w-full h-full flex flex-col p-4">
+            <div class="flex items-center justify-between mb-3">
+                <button data-target="view-home" class="back-btn bg-slate-800 hover:bg-slate-700 border border-slate-600 px-4 py-2 rounded-xl text-sm font-semibold flex items-center gap-2">
+                    ← वापस होम पर जाएं
+                </button>
+                <div class="bg-slate-800 px-3 py-1.5 rounded-xl border border-slate-700 text-xs sm:text-sm">
+                    ज़ूम स्तर: <span id="zoom-level-text" class="font-bold text-rose-400">100%</span>
+                </div>
+            </div>
+            <div class="flex-1 w-full bg-slate-900 rounded-2xl border-2 border-slate-700 overflow-hidden flex items-center justify-center relative">
+                <div id="zoom-target" class="transition-transform duration-75 flex flex-col items-center justify-center p-6 rounded-3xl bg-gradient-to-br from-indigo-900 via-purple-900 to-slate-900 border border-indigo-500/40 shadow-2xl">
+                    <div class="text-7xl sm:text-8xl mb-4">🌍</div>
+                    <h3 class="text-xl sm:text-2xl font-bold text-white">पिंच ज़ूम टेस्ट</h3>
+                    <p class="text-xs sm:text-sm text-indigo-200 mt-1 text-center max-w-xs">
+                        अपने अंगूठे और तर्जनी उंगली को एक-दूसरे के पास लाएं (ज़ूम आउट) या दूर ले जाएं (ज़ूम इन)।
+                    </p>
+                </div>
+            </div>
+            <div class="flex justify-center gap-3 mt-3">
+                <button id="zoom-out-btn" class="bg-slate-800 hover:bg-slate-700 px-4 py-2 rounded-xl text-sm font-semibold border border-slate-600">- ज़ूम आउट</button>
+                <button id="zoom-reset-btn" class="bg-slate-800 hover:bg-slate-700 px-4 py-2 rounded-xl text-sm font-semibold border border-slate-600">रीसेट</button>
+                <button id="zoom-in-btn" class="bg-slate-800 hover:bg-slate-700 px-4 py-2 rounded-xl text-sm font-semibold border border-slate-600">+ ज़ूम इन</button>
+            </div>
+        </section>
+
+        <!-- Picture-in-Picture Camera Preview (Bottom Right) -->
+        <div id="cam-preview-wrapper" class="hidden fixed bottom-4 right-4 w-40 h-28 sm:w-56 sm:h-40 rounded-2xl overflow-hidden border-2 border-sky-500 shadow-2xl bg-black z-50">
+            <video id="input-video" class="w-full h-full object-cover transform -scale-x-100" playsinline></video>
+            <canvas id="output-canvas" class="absolute inset-0 w-full h-full transform -scale-x-100"></canvas>
+            <div class="absolute top-1.5 left-2 bg-black/60 text-[10px] px-2 py-0.5 rounded-full text-sky-300 font-semibold">
+                लाइव कैमरा
+            </div>
+        </div>
+
+        <!-- Custom Message Toast (No alert()) -->
+        <div id="toast-box" class="hidden fixed top-20 left-1/2 transform -translate-x-1/2 bg-slate-800 border border-sky-500 text-white px-5 py-2.5 rounded-full shadow-2xl z-50 text-sm font-semibold transition-all">
+            संदेश
+        </div>
+
+    </main>
+
+    <script>
+        // --- State Variables ---
+        let activeView = 'view-home';
+        let isCameraRunning = false;
+        let cameraInstance = null;
+        let lastPinchState = false;
+        let pinchCooldown = false;
+        let fistCooldown = false;
+        let zoomScale = 1.0;
+
+        // Dwell-to-open variables (hold finger over card to open)
+        let hoveredCardTarget = null;
+        let hoverStartTime = 0;
+        const DWELL_TIME_MS = 1000; // 1 second hold opens the app
+        const videoElement = document.getElementById('input-video');
+        const outputCanvas = document.getElementById('output-canvas');
+        const outputCtx = outputCanvas.getContext('2d');
+        const camPreviewWrapper = document.getElementById('cam-preview-wrapper');
+        const toggleCamBtn = document.getElementById('toggle-cam-btn');
+        const statusText = document.getElementById('status-text');
+        const currentGestureText = document.getElementById('current-gesture');
+        const cursorEl = document.getElementById('gesture-cursor');
+        const toastBox = document.getElementById('toast-box');
+
+        // Views
+        const views = ['view-home', 'view-game', 'view-scroll', 'view-zoom'];
+
+        // Show Toast Message instead of alert()
+        function showToast(msg, duration = 2000) {
+            toastBox.textContent = msg;
+            toastBox.classList.remove('hidden');
+            clearTimeout(window.toastTimer);
+            window.toastTimer = setTimeout(() => {
+                toastBox.classList.add('hidden');
+            }, duration);
+        }
+
+        // Switch App View
+        function switchView(targetId) {
+            if (!views.includes(targetId) || activeView === targetId) return;
+            views.forEach(id => {
+                document.getElementById(id).classList.add('hidden');
+            });
+            document.getElementById(targetId).classList.remove('hidden');
+            activeView = targetId;
+
+            if (targetId === 'view-game') {
+                initGame();
+            } else {
+                stopGame();
+            }
+
+            if (targetId === 'view-home') {
+                showToast('होम स्क्रीन पर वापस आ गए');
+            }
+        }
+
+        // Attach Click Events to Cards and Back Buttons
+        document.querySelectorAll('.app-card, .back-btn').forEach(el => {
+            el.addEventListener('click', () => {
+                const target = el.getAttribute('data-target');
+                if (target) switchView(target);
+            });
+        });
+
+        // Populate Scroll Feed with Mock Content
+        const scrollContainer = document.getElementById('scroll-container');
+        const feedItems = [
+            { title: 'हाथ से नियंत्रण का भविष्य', desc: 'बिना स्क्रीन छुए अपने मोबाइल और कंप्यूटर को नियंत्रित करना अब बेहद आसान है।', tag: 'टेक्नोलॉजी' },
+            { title: 'स्क्रॉलिंग जेस्चर टिप्स', desc: 'अपनी हथेली को स्क्रीन के ऊपरी हिस्से में ले जाएं ताकि पेज ऊपर स्क्रॉल हो, और नीचे ले जाने पर पेज नीचे जाएगा।', tag: 'गाइड' },
+            { title: 'आर्टिफिशियल इंटेलिजेंस', desc: 'MediaPipe जैसे टूल्स सीधे ब्राउज़र में बिना किसी भारी सर्वर के रियल-टाइम हैंड ट्रैकिंग करते हैं।', tag: 'AI' },
+            { title: 'गेमिंग में जेस्चर कंट्रोल', desc: 'अपनी उंगली या हाथ को ऊपर-नीचे करके आप रेट्रो गेम्स खेल सकते हैं।', tag: 'गेमिंग' },
+            { title: 'ज़ूम इन और ज़ूम आउट', desc: 'पिंच जेस्चर (अंगूठे और तर्जनी के बीच की दूरी) से आप तस्वीरों और मैप्स को ज़ूम कर सकते हैं।', tag: 'फ़ीचर' },
+            { title: 'बाहर जाने का आसान तरीका', desc: 'किसी भी ऐप से बाहर आकर होम स्क्रीन पर जाने के लिए बस अपनी मुट्ठी (✊) बंद करें।', tag: 'नेविगेशन' },
+            { title: 'अंतिम कार्ड', desc: 'आप स्क्रॉल करके सबसे नीचे पहुँच चुके हैं! अब हाथ को ऊपर ले जाकर वापस ऊपर स्क्रॉल करें।', tag: 'समाप्त' }
+        ];
+
+        feedItems.forEach((item, index) => {
+            const card = document.createElement('div');
+            card.className = 'bg-slate-800/80 border border-slate-700 rounded-2xl p-5 shadow-md';
+            card.innerHTML = `
+                <span class="inline-block px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider rounded-full bg-amber-500/20 text-amber-400 mb-2">${item.tag}</span>
+                <h3 class="text-lg font-bold text-white mb-1">${index + 1}. ${item.title}</h3>
+                <p class="text-sm text-slate-300 leading-relaxed">${item.desc}</p>
+            `;
+            scrollContainer.appendChild(card);
+        });
+
+        // Zoom Controls (Manual Buttons + Gesture)
+        const zoomTarget = document.getElementById('zoom-target');
+        const zoomLevelText = document.getElementById('zoom-level-text');
+        function applyZoom(scale) {
+            zoomScale = Math.max(0.4, Math.min(2.5, scale));
+            zoomTarget.style.transform = `scale(${zoomScale})`;
+            zoomLevelText.textContent = `${Math.round(zoomScale * 100)}%`;
+        }
+        document.getElementById('zoom-in-btn').addEventListener('click', () => applyZoom(zoomScale + 0.2));
+        document.getElementById('zoom-out-btn').addEventListener('click', () => applyZoom(zoomScale - 0.2));
+        document.getElementById('zoom-reset-btn').addEventListener('click', () => applyZoom(1.0));
+
+        // --- MediaPipe Hands Setup ---
+        function onHandResults(results) {
+            // Match canvas size to video
+            outputCanvas.width = videoElement.videoWidth || 320;
+            outputCanvas.height = videoElement.videoHeight || 240;
+            outputCtx.save();
+            outputCtx.clearRect(0, 0, outputCanvas.width, outputCanvas.height);
+
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                const landmarks = results.multiHandLandmarks[0];
+                // Draw slim & attractive skeleton on preview (smaller dots)
+                drawConnectors(outputCtx, landmarks, HAND_CONNECTIONS, { color: 'rgba(56, 189, 248, 0.7)', lineWidth: 1.5 });
+                drawLandmarks(outputCtx, landmarks, { color: '#f43f5e', lineWidth: 0.5, radius: 1.2 });
+
+                handleGestures(landmarks);
+            } else {
+                cursorEl.classList.add('hidden');
+                currentGestureText.textContent = 'हाथ नहीं दिखा';
+            }
+            outputCtx.restore();
+        }
+
+        function getDistance(p1, p2) {
+            return Math.hypot(p1.x - p2.x, p1.y - p2.y);
+        }
+
+        function handleGestures(landmarks) {
+            const thumbTip = landmarks[4];
+            const indexTip = landmarks[8];
+            const middleTip = landmarks[12];
+            const ringTip = landmarks[16];
+            const pinkyTip = landmarks[20];
+            const wrist = landmarks[0];
+
+            // Mirror X coordinate so moving hand right moves cursor right
+            const screenX = (1 - indexTip.x) * window.innerWidth;
+            const screenY = indexTip.y * window.innerHeight;
+
+            // Update Virtual Cursor
+            cursorEl.classList.remove('hidden');
+            cursorEl.style.left = `${screenX}px`;
+            cursorEl.style.top = `${screenY}px`;
+
+            // Pinch Detection (Distance between Thumb Tip and Index Tip)
+            const pinchDist = getDistance(thumbTip, indexTip);
+            const isPinching = pinchDist < 0.055;
+
+            if (isPinching) {
+                cursorEl.classList.add('pinching');
+            } else {
+                cursorEl.classList.remove('pinching');
+            }
+
+            // Fist Detection (All fingertips close to wrist)
+            const isFist = (
+                getDistance(indexTip, wrist) < 0.25 &&
+                getDistance(middleTip, wrist) < 0.25 &&
+                getDistance(ringTip, wrist) < 0.25 &&
+                getDistance(pinkyTip, wrist) < 0.25
+            );
+
+            // Two-Finger / Peace Sign (✌️) Detection for Opening Apps
+            const indexPip = landmarks[6];
+            const middlePip = landmarks[10];
+            const ringPip = landmarks[14];
+            const pinkyPip = landmarks[18];
+            const isTwoFingersUp = (
+                indexTip.y < indexPip.y &&
+                middleTip.y < middlePip.y &&
+                ringTip.y > ringPip.y &&
+                pinkyTip.y > pinkyPip.y
+            );
+
+            if (isFist && activeView !== 'view-home' && !fistCooldown) {
+                currentGestureText.textContent = '✊ मुट्ठी (वापस होम)';
+                switchView('view-home');
+                fistCooldown = true;
+                setTimeout(() => fistCooldown = false, 1500);
+                return;
+            }
+
+            // --- View Specific Gesture Logic ---
+            if (activeView === 'view-home') {
+                if (isTwoFingersUp) {
+                    currentGestureText.textContent = '✌️ दो उंगली (ऐप ओपन)';
+                } else {
+                    currentGestureText.textContent = isPinching ? '🤏 क्लिक' : '☝️ प्वाइंटिंग (पिंच, ✌️ या 1 सेकंड रोकें)';
+                }
+                const hoveredEl = document.elementFromPoint(screenX, screenY);
+                const appCard = hoveredEl ? hoveredEl.closest('.app-card') : null;
+
+                document.querySelectorAll('.app-card').forEach(c => {
+                    c.classList.remove('hovered');
+                    const bar = c.querySelector('.dwell-bar');
+                    if (bar && c !== appCard) bar.style.width = '0%';
+                });
+
+                if (appCard) {
+                    appCard.classList.add('hovered');
+                    const target = appCard.getAttribute('data-target');
+                    const bar = appCard.querySelector('.dwell-bar');
+
+                    // Dwell-to-open logic
+                    if (hoveredCardTarget !== target) {
+                        hoveredCardTarget = target;
+                        hoverStartTime = Date.now();
+                    } else {
+                        const elapsed = Date.now() - hoverStartTime;
+                        const progress = Math.min(100, (elapsed / DWELL_TIME_MS) * 100);
+                        if (bar) bar.style.width = `${progress}%`;
+
+                        if (elapsed >= DWELL_TIME_MS && !pinchCooldown) {
+                            pinchCooldown = true;
+                            setTimeout(() => pinchCooldown = false, 800);
+                            if (bar) bar.style.width = '0%';
+                            hoveredCardTarget = null;
+                            if (target) switchView(target);
+                        }
+                    }
+
+                    // Instant open on Pinch OR Two Fingers Up (✌️)
+                    if (((isPinching && !lastPinchState) || isTwoFingersUp) && !pinchCooldown) {
+                        pinchCooldown = true;
+                        setTimeout(() => pinchCooldown = false, 800);
+                        if (bar) bar.style.width = '0%';
+                        hoveredCardTarget = null;
+                        if (target) switchView(target);
+                    }
+                } else {
+                    hoveredCardTarget = null;
+                }
+            }
+            else if (activeView === 'view-scroll') {
+                // Improved Scroll Sensitivity: larger up/down zones
+                const yNorm = indexTip.y;
+                if (yNorm < 0.42) {
+                    const speed = (0.42 - yNorm) * 65;
+                    scrollContainer.scrollTop -= speed;
+                    currentGestureText.textContent = '⬆️ ऊपर स्क्रॉल हो रहा है';
+                } else if (yNorm > 0.58) {
+                    const speed = (yNorm - 0.58) * 65;
+                    scrollContainer.scrollTop += speed;
+                    currentGestureText.textContent = '⬇️ नीचे स्क्रॉल हो रहा है';
+                } else {
+                    currentGestureText.textContent = '✋ रुका हुआ (हाथ ऊपर/नीचे करें)';
+                }
+            }
+            else if (activeView === 'view-zoom') {
+                // Map pinch distance (0.03 to 0.25) to zoom scale (0.5 to 2.2)
+                const targetScale = 0.5 + ((pinchDist - 0.03) / 0.22) * 1.7;
+                applyZoom(targetScale);
+                currentGestureText.textContent = `🔍 ज़ूम: ${Math.round(zoomScale * 100)}%`;
+            }
+            else if (activeView === 'view-game') {
+                updatePlayerFromGesture(indexTip.y);
+                currentGestureText.textContent = '🎮 गेम कंट्रोल सक्रिय';
+            }
+
+            lastPinchState = isPinching;
+        }
+
+        // Toggle Camera Switch
+        const toggleTrack = document.getElementById('toggle-track');
+        const toggleLabel = document.getElementById('toggle-label');
+
+        toggleCamBtn.addEventListener('click', async () => {
+            if (isCameraRunning) {
+                if (cameraInstance) {
+                    cameraInstance.stop();
+                }
+                if (videoElement.srcObject) {
+                    videoElement.srcObject.getTracks().forEach(track => track.stop());
+                    videoElement.srcObject = null;
+                }
+                camPreviewWrapper.classList.add('hidden');
+                cursorEl.classList.add('hidden');
+                isCameraRunning = false;
+                toggleTrack.classList.remove('on');
+                toggleLabel.textContent = 'OFF';
+                toggleLabel.classList.replace('text-sky-400', 'text-slate-300');
+                statusText.textContent = 'कैमरा बंद है';
+                showToast('जेस्चर कैमरा बंद कर दिया गया');
+                return;
+            }
+
+            statusText.textContent = 'मॉडल लोड हो रहा है... कृपया प्रतीक्षा करें';
+            try {
+                const hands = new Hands({
+                    locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+                });
+                hands.setOptions({
+                    maxNumHands: 1,
+                    modelComplexity: 0, // Faster and more reliable on all devices
+                    minDetectionConfidence: 0.5,
+                    minTrackingConfidence: 0.5
+                });
+                hands.onResults(onHandResults);
+
+                // Direct getUserMedia ensures camera works reliably
+                const stream = await navigator.mediaDevices.getUserMedia({
+                    video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' }
+                });
+                videoElement.srcObject = stream;
+                await videoElement.play();
+
+                cameraInstance = new Camera(videoElement, {
+                    onFrame: async () => {
+                        if (videoElement.readyState >= 2) {
+                            await hands.send({ image: videoElement });
+                        }
+                    },
+                    width: 640,
+                    height: 480
+                });
+
+                await cameraInstance.start();
+                isCameraRunning = true;
+                camPreviewWrapper.classList.remove('hidden');
+                toggleTrack.classList.add('on');
+                toggleLabel.textContent = 'ON';
+                toggleLabel.classList.replace('text-slate-300', 'text-sky-400');
+                statusText.textContent = 'सक्रिय: अपने हाथ को कैमरे के सामने दिखाएं';
+                showToast('कैमरा चालू हो गया! हाथ हिलाएं');
+            } catch (err) {
+                console.error(err);
+                statusText.textContent = 'कैमरा अनुमति नहीं मिली या त्रुटि हुई';
+                showToast('कैमरा एक्सेस की अनुमति दें!');
+            }
+        });
+
+        // --- MINI GAME LOGIC (Dodge Asteroids with Hand Up/Down) ---
+        const gameCanvas = document.getElementById('game-canvas');
+        const gCtx = gameCanvas.getContext('2d');
+        const scoreEl = document.getElementById('game-score');
+        const gameOverlay = document.getElementById('game-overlay');
+        const finalScoreEl = document.getElementById('final-score');
+
+        let gameLoopId = null;
+        let gameScore = 0;
+        let gameOver = false;
+        let playerY = 150;
+        let targetPlayerY = 150;
+        let obstacles = [];
+        let frameCount = 0;
+
+        function resizeGameCanvas() {
+            const rect = gameCanvas.parentElement.getBoundingClientRect();
+            gameCanvas.width = rect.width || 600;
+            gameCanvas.height = rect.height || 400;
+        }
+        window.addEventListener('resize', resizeGameCanvas);
+
+        function updatePlayerFromGesture(normY) {
+            if (!gameCanvas.height) return;
+            targetPlayerY = normY * (gameCanvas.height - 40) + 20;
+        }
+
+        // Mouse/Touch fallback for testing game without camera
+        gameCanvas.addEventListener('mousemove', (e) => {
+            const rect = gameCanvas.getBoundingClientRect();
+            targetPlayerY = e.clientY - rect.top;
+        });
+        gameCanvas.addEventListener('touchmove', (e) => {
+            e.preventDefault();
+            const rect = gameCanvas.getBoundingClientRect();
+            targetPlayerY = e.touches[0].clientY - rect.top;
+        }, { passive: false });
+
+        function initGame() {
+            resizeGameCanvas();
+            gameScore = 0;
+            gameOver = false;
+            obstacles = [];
+            frameCount = 0;
+            playerY = gameCanvas.height / 2;
+            targetPlayerY = playerY;
+            scoreEl.textContent = '0';
+            gameOverlay.classList.add('hidden');
+            if (gameLoopId) cancelAnimationFrame(gameLoopId);
+            gameLoop();
+        }
+
+        function stopGame() {
+            if (gameLoopId) {
+                cancelAnimationFrame(gameLoopId);
+                gameLoopId = null;
+            }
+        }
+
+        document.getElementById('restart-game-btn').addEventListener('click', initGame);
+        document.getElementById('overlay-restart-btn').addEventListener('click', initGame);
+
+        function gameLoop() {
+            if (gameOver) return;
+            gCtx.clearRect(0, 0, gameCanvas.width, gameCanvas.height);
+
+            // Smooth player movement
+            playerY += (targetPlayerY - playerY) * 0.18;
+            const playerX = 60;
+            const playerRadius = 20;
+
+            // Draw Rocket Player (Emoji / Vector)
+            gCtx.font = '32px Arial';
+            gCtx.textAlign = 'center';
+            gCtx.textBaseline = 'middle';
+            gCtx.fillText('🚀', playerX, playerY);
+
+            // Spawn Obstacles
+            frameCount++;
+            if (frameCount % Math.max(35, 70 - Math.floor(gameScore / 5)) === 0) {
+                const size = 24 + Math.random() * 20;
+                obstacles.push({
+                    x: gameCanvas.width + size,
+                    y: size + Math.random() * (gameCanvas.height - size * 2),
+                    size: size,
+                    speed: 4 + Math.min(8, gameScore * 0.15)
+                });
+            }
+
+            // Update & Draw Obstacles
+            for (let i = obstacles.length - 1; i >= 0; i--) {
+                const obs = obstacles[i];
+                obs.x -= obs.speed;
+
+                gCtx.font = `${obs.size}px Arial`;
+                gCtx.fillText('☄️', obs.x, obs.y);
+
+                // Collision Check
+                const dist = Math.hypot(playerX - obs.x, playerY - obs.y);
+                if (dist < playerRadius + obs.size * 0.4) {
+                    gameOver = true;
+                    finalScoreEl.textContent = gameScore;
+                    gameOverlay.classList.remove('hidden');
+                    return;
+                }
+
+                // Remove off-screen & add score
+                if (obs.x < -50) {
+                    obstacles.splice(i, 1);
+                    gameScore++;
+                    scoreEl.textContent = gameScore;
+                }
+            }
+
+            gameLoopId = requestAnimationFrame(gameLoop);
+        }
+    </script>
+</body>
+</html>
